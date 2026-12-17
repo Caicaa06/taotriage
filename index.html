@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TaoTriage — Bittensor Subnet Health Triage</title>
+<style>
+  :root{--bg:#0b0f14;--card:#121a22;--line:#22303d;--text:#e8f0f6;--muted:#93a7b8;--accent:#5eead4;--warn:#fbbf24;--bad:#f87171}
+  *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+  header{padding:28px 20px 8px;max-width:1080px;margin:auto}
+  h1{margin:0;font-size:30px} h1 span{color:var(--accent)}
+  .sub{color:var(--muted);max-width:760px;line-height:1.5}
+  .bar{display:flex;gap:10px;flex-wrap:wrap;max-width:1080px;margin:14px auto;padding:0 20px}
+  input,select,button{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:14px}
+  button{cursor:pointer} button:hover{border-color:var(--accent)}
+  main{max-width:1080px;margin:auto;padding:0 20px 40px}
+  .stats{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 16px}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;min-width:140px}
+  .stat b{display:block;font-size:22px;color:var(--accent)} .stat small{color:var(--muted)}
+  table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);font-size:14px}
+  th{color:var(--muted);font-weight:600;cursor:pointer;white-space:nowrap}
+  tr.row{cursor:pointer} tr.row:hover{background:#17222d}
+  .grade{font-weight:800;padding:2px 9px;border-radius:999px;border:1px solid var(--line)}
+  .A{color:#34d399}.B{color:var(--accent)}.C{color:var(--warn)}.D,.E{color:var(--bad)}
+  .flag{color:var(--warn);font-size:12px}
+  #detail{background:var(--card);border:1px solid var(--accent);border-radius:12px;padding:16px;margin:16px 0;display:none}
+  .part{display:flex;justify-content:space-between;border-bottom:1px dashed var(--line);padding:6px 0;font-size:14px}
+  footer{max-width:1080px;margin:auto;padding:0 20px 30px;color:var(--muted);font-size:13px;line-height:1.6}
+  @media(max-width:700px){th:nth-child(5),td:nth-child(5),th:nth-child(7),td:nth-child(7){display:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Tao<span>Triage</span></h1>
+  <p class="sub">Explainable health triage for every Bittensor subnet — built for new miners, validators and
+  builders who need to know <em>where to start</em> and <em>what to avoid</em>. Every score is itemised.
+  Read-only: no wallet, no API key, no transactions. Not financial advice.</p>
+</header>
+<div class="bar">
+  <input id="q" type="search" placeholder="Search subnet name or NetUID…" size="28">
+  <select id="grade"><option value="">All grades</option><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option></select>
+  <label style="align-self:center;color:var(--muted);font-size:14px"><input type="checkbox" id="clean"> No red flags only</label>
+  <button id="refresh">↻ Refresh live data</button>
+  <span id="status" style="align-self:center;color:var(--muted);font-size:13px">Loading…</span>
+</div>
+<main>
+  <div class="stats" id="stats"></div>
+  <div id="detail"></div>
+  <table><thead><tr>
+    <th data-k="netuid">SN</th><th data-k="name">Subnet</th><th data-k="score">Score ↓</th><th>Grade</th>
+    <th data-k="emission">Emission %</th><th data-k="burn">Burn %</th><th data-k="miners">Miners</th><th>Red flags</th>
+  </tr></thead><tbody id="rows"></tbody></table>
+</main>
+<footer>
+  Data: free public Taoswap API (<code>api.taoswap.org/v2/subnets/</code>), fetched live in your browser.
+  Score = emission share (20) + miner-burn inverse (20) + active miners (15) + decentralisation (15)
+  + liquidity depth (15) + holders (10) + capped 7-day momentum (5). Emission-disabled subnets are capped at 20.
+  Same engine as the <code>taotriage.py</code> CLI in this repo. Built for the 2026 Bittensor Global Hackathon,
+  Track 2: Developer Tools &amp; Infrastructure.
+</footer>
+<script>
+const $=id=>document.getElementById(id);
+const num=(v,d=0)=>typeof v==="number"&&isFinite(v)?v:d;
+const logScore=(v,ceil,pts)=>v<=0?0:pts*Math.min(1,Math.log10(1+v)/Math.log10(1+ceil));
+function scoreSubnet(s){
+  const burn=Math.min(100,Math.max(0,num(s.emission_miner_burn)));
+  const top10=Math.min(1,Math.max(0,num(s.top10_share,1)));
+  const parts={
+    emission:logScore(num(s.emission_percent),5,20),
+    miner_burn:20*(1-burn/100),
+    active_miners:logScore(num(s.active_miners),200,15),
+    decentralisation:10*(1-top10)+5*Math.min(1,num(s.nakamoto_coefficient)/15),
+    liquidity:logScore(num(s.depth_down_2pct_usd),100000,15),
+    holders:logScore(num(s.holders_count),5000,10),
+    momentum_7d:5*(0.5+0.5*Math.max(-1,Math.min(1,num(s.price_evolution_d_7)/25)))
+  };
+  let total=Object.values(parts).reduce((a,b)=>a+b,0);
+  const flags=[];
+  if(s.emission_is_enabled===false){flags.push("emission_disabled");total=Math.min(total,20);}
+  if(burn>=90)flags.push("miner_burn_"+burn.toFixed(0)+"pct");
+  if(num(s.active_miners)===0)flags.push("no_active_miners");
+  if(top10>=0.90)flags.push("top10_holds_"+(top10*100).toFixed(0)+"pct");
+  const depth=num(s.depth_down_2pct_usd);
+  if(depth>0&&depth<1000)flags.push("thin_liquidity_under_$1k");
+  const risk=s.dereg&&s.dereg.risk_level;
+  if(risk==="high"||risk==="critical")flags.push("dereg_risk_"+risk);
+  if(num(s.emission_percent)===0)flags.push("zero_emission_share");
+  total=Math.round(total*10)/10;
+  const grade=total>=75?"A":total>=60?"B":total>=45?"C":total>=30?"D":"E";
+  return{netuid:s.id,name:s.name||("Subnet "+s.id),score:total,grade,parts,flags,
+    emission:num(s.emission_percent),burn,miners:num(s.active_miners),
+    holders:num(s.holders_count),top10:top10*100,volume:num(s.volume_24h_usd),
+    depth,mom:num(s.price_evolution_d_7)};
+}
+let DATA=[],sortKey="score",sortDir=-1;
+function render(){
+  const q=$("q").value.toLowerCase(),g=$("grade").value,clean=$("clean").checked;
+  let rows=DATA.filter(r=>(!q||r.name.toLowerCase().includes(q)||String(r.netuid)===q)
+    &&(!g||r.grade===g)&&(!clean||r.flags.length===0));
+  rows.sort((a,b)=>sortDir*(typeof a[sortKey]==="string"?a[sortKey].localeCompare(b[sortKey]):a[sortKey]-b[sortKey]));
+  $("rows").innerHTML=rows.map(r=>`<tr class="row" data-sn="${r.netuid}">
+    <td>${r.netuid}</td><td><b>${r.name}</b></td><td>${r.score}</td>
+    <td><span class="grade ${r.grade}">${r.grade}</span></td>
+    <td>${r.emission.toFixed(3)}</td><td>${r.burn.toFixed(1)}</td><td>${r.miners}</td>
+    <td class="flag">${r.flags.join(", ")}</td></tr>`).join("");
+  document.querySelectorAll("tr.row").forEach(tr=>tr.onclick=()=>showDetail(+tr.dataset.sn));
+  const flagged=DATA.filter(r=>r.flags.length).length;
+  $("stats").innerHTML=[
+    [DATA.length,"subnets triaged"],
+    [DATA.filter(r=>r.grade==="A"||r.grade==="B").length,"grade A/B"],
+    [flagged,"with red flags"],
+    [DATA.length?DATA[0].name+" ("+DATA[0].score+")":"—","top subnet"]
+  ].map(([b,s])=>`<div class="stat"><b>${b}</b><small>${s}</small></div>`).join("");
+}
+function showDetail(sn){
+  const r=DATA.find(x=>x.netuid===sn); if(!r)return;
+  const labels={emission:"Emission share /20",miner_burn:"Miner-burn inverse /20",active_miners:"Active miners /15",
+    decentralisation:"Decentralisation /15",liquidity:"Liquidity depth /15",holders:"Holders /10",momentum_7d:"7-day momentum /5"};
+  $("detail").style.display="block";
+  $("detail").innerHTML=`<h3 style="margin:0 0 8px">SN${r.netuid} ${r.name} — ${r.score}/100 (grade ${r.grade})</h3>`
+    +Object.entries(r.parts).map(([k,v])=>`<div class="part"><span>${labels[k]}</span><b>${v.toFixed(1)}</b></div>`).join("")
+    +`<p style="color:var(--muted);font-size:14px">Holders ${r.holders.toLocaleString()} · top-10 holds ${r.top10.toFixed(1)}% ·
+      24h volume $${Math.round(r.volume).toLocaleString()} · depth (down 2%) $${Math.round(r.depth).toLocaleString()} ·
+      7d ${r.mom.toFixed(1)}%${r.flags.length?` · <span class="flag">⚠ ${r.flags.join(", ")}</span>`:" · no red flags"}</p>`;
+  $("detail").scrollIntoView({behavior:"smooth",block:"nearest"});
+}
+async function load(){
+  $("status").textContent="Loading live data…";
+  try{
+    const res=await fetch("https://api.taoswap.org/v2/subnets/");
+    if(!res.ok)throw new Error("HTTP "+res.status);
+    const j=await res.json();
+    DATA=j.results.filter(s=>s.id!==0).map(scoreSubnet).sort((a,b)=>b.score-a.score);
+    $("status").textContent="Live · "+new Date().toLocaleTimeString();
+    render();
+  }catch(e){$("status").textContent="Could not load live data ("+e.message+"). Check connection and refresh.";}
+}
+$("q").oninput=render;$("grade").onchange=render;$("clean").onchange=render;$("refresh").onclick=load;
+document.querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{
+  const k=th.dataset.k; if(sortKey===k)sortDir*=-1;else{sortKey=k;sortDir=k==="name"?1:-1;} render();});
+load();
+</script>
+</body>
+</html>
